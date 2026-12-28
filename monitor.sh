@@ -5,16 +5,16 @@
 
 set -u
 
-BASE_DIR="/opt/monitor"
+BASE_DIR="/etc/monitor"
 SITES_FILE="${BASE_DIR}/sites.txt"
 STATE_DIR="${BASE_DIR}/state"
 RESULTS_FILE="${BASE_DIR}/results.tsv"
 HTML_FILE="${BASE_DIR}/public/index.html"
-SECRETS_FILE="/etc/monitor/secrets.env"
+SECRETS_FILE="${BASE_DIR}/secrets.env"
 
 mkdir -p "$STATE_DIR" "$(dirname "$RESULTS_FILE")" "$(dirname "$HTML_FILE")"
 
-# Load DISCORD_WEBHOOK_URL from outside Git
+# Load DISCORD_WEBHOOK_URL (kept out of Git via .gitignore)
 if [[ -f "$SECRETS_FILE" ]]; then
     # shellcheck disable=SC1090
     source "$SECRETS_FILE"
@@ -39,7 +39,7 @@ while IFS= read -r site || [[ -n "$site" ]]; do
     site="$(echo "$site" | xargs)"
     [[ -z "$site" ]] && continue
 
-    # Measure HTTP code and latency
+    # Measure HTTP status code and response time (seconds)
     metrics="$(curl -Ls -o /dev/null -m 10 \
         -w '%{http_code} %{time_total}' \
         "https://${site}" 2>/dev/null || echo "000 0")"
@@ -55,7 +55,7 @@ while IFS= read -r site || [[ -n "$site" ]]; do
 
     printf '%s\t%s\t%s\t%s\n' "$site" "$status" "$code" "$latency" >> "$TMP_RESULTS"
 
-    # Track previous state to alert only on transitions
+    # Alert only on UP/DOWN transitions
     state_file="${STATE_DIR}/$(echo "$site" | tr -c 'A-Za-z0-9._-' '_')"
     prev_status=""
     [[ -f "$state_file" ]] && prev_status="$(<"$state_file")"
