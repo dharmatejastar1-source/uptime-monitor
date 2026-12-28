@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Simple website monitor (no frameworks)
-# Checks sites from sites.txt, saves results to results.tsv,
-# rebuilds public/index.html, and alerts Discord ONLY on state changes.
+# Website uptime monitor with automatic Nginx setup, HTML dashboard rebuild,
+# and Discord alerts on state changes.
 
 set -u
 
@@ -9,12 +8,44 @@ BASE_DIR="/home/ubuntu/uptime-monitor"
 SITES_FILE="${BASE_DIR}/sites.txt"
 STATE_DIR="${BASE_DIR}/state"
 RESULTS_FILE="${BASE_DIR}/results.tsv"
-HTML_FILE="${BASE_DIR}/public/index.html"
+PUBLIC_DIR="${BASE_DIR}/public"
+HTML_FILE="${PUBLIC_DIR}/index.html"
 SECRETS_FILE="/etc/monitor/secrets.env"
+NGINX_SITE="/etc/nginx/sites-available/monitor"
 
-mkdir -p "$STATE_DIR" "$(dirname "$RESULTS_FILE")" "$(dirname "$HTML_FILE")"
+mkdir -p "$STATE_DIR" "$PUBLIC_DIR"
 
-# Load DISCORD_WEBHOOK_URL (kept out of Git via .gitignore)
+# 1. One-time Nginx installation & virtual host setup (for ALB/ACM -> Port 80)
+if [[ ! -f "$NGINX_SITE" ]]; then
+    if ! command -v nginx >/dev/null 2>&1; then
+        sudo apt-get update -qq && sudo apt-get install -y -qq nginx
+    fi
+
+    # Allow Nginx (www-data) to traverse /home/ubuntu to reach public/index.html
+    chmod o+x /home/ubuntu "$BASE_DIR" "$PUBLIC_DIR"
+
+    sudo tee "$NGINX_SITE" > /dev/null <<EOF
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+
+    root ${PUBLIC_DIR};
+    index index.html;
+
+    server_name _;
+
+    location / {
+        try_files \$uri \$uri/ =404;
+    }
+}
+EOF
+
+    sudo rm -f /etc/nginx/sites-enabled/default
+    sudo ln -sf "$NGINX_SITE" /etc/nginx/sites-enabled/monitor
+    sudo nginx -t && sudo systemctl enable --now nginx && sudo systemctl reload nginx
+fi
+
+# 2. Load DISCORD_WEBHOOK_URL
 if [[ -f "$SECRETS_FILE" ]]; then
     # shellcheck disable=SC1090
     source "$SECRETS_FILE"
@@ -33,21 +64,30 @@ send_discord_alert() {
 TMP_RESULTS="$(mktemp)"
 TIMESTAMP="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 
+# 3. Check each site
 while IFS= read -r site || [[ -n "$site" ]]; do
-    # Strip comments and whitespace
     site="${site%%#*}"
     site="$(echo "$site" | xargs)"
     [[ -z "$site" ]] && continue
 
-    # Measure HTTP status code and response time (seconds)
-    metrics="$(curl -Ls -o /dev/null -m 10 \
-        -w '%{http_code} %{time_total}' \
-        "https://${site}" 2>/dev/null || echo "000 0")"
+    response="$(curl -Ls --http2 --compressed -m 10 \
+        -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+        -H "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8" \
+        -H "Accept-Language: en-US,en;q=0.9" \
+        -H "Sec-Fetch-Dest: document" \
+        -H "Sec-Fetch-Mode: navigate" \
+        -H "Sec-Fetch-Site: none" \
+        -w '\n%{http_code} %{time_total}' \
+        "https://${site}" 2>/dev/null || printf '\n000 0')"
 
+    metrics="$(echo "$response" | tail -n 1)"
+    body="$(echo "$response" | sed '$d')"
     code="${metrics%% *}"
     latency="${metrics#* }"
 
     if [[ "$code" =~ ^[23][0-9]{2}$ ]]; then
+        status="UP"
+    elif [[ "$code" == "403" || "$code" == "503" ]] && echo "$body" | grep -qiE "<html|<title|amazon|cloudflare|akamai"; then
         status="UP"
     else
         status="DOWN"
@@ -72,13 +112,14 @@ done < "$SITES_FILE"
 
 mv "$TMP_RESULTS" "$RESULTS_FILE"
 
-# Rebuild static HTML page from results.tsv
+# 4. Rebuild static HTML frontend (auto-refreshes every 60s in browser)
 {
     cat <<EOF
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="refresh" content="60">
   <title>Site Monitor</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 2rem; }
