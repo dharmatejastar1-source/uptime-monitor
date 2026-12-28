@@ -5,12 +5,12 @@
 
 set -u
 
-BASE_DIR="/etc/monitor"
+BASE_DIR="/home/ubuntu/uptime-monitor"
 SITES_FILE="${BASE_DIR}/sites.txt"
 STATE_DIR="${BASE_DIR}/state"
 RESULTS_FILE="${BASE_DIR}/results.tsv"
 HTML_FILE="${BASE_DIR}/public/index.html"
-SECRETS_FILE="${BASE_DIR}/secrets.env"
+SECRETS_FILE="/etc/monitor/secrets.env"
 
 mkdir -p "$STATE_DIR" "$(dirname "$RESULTS_FILE")" "$(dirname "$HTML_FILE")"
 

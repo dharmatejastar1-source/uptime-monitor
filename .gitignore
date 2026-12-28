@@ -1,0 +1,4 @@
+state/
+results.tsv
+public/index.html
+secrets.env
